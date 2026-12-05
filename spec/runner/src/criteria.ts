@@ -4,6 +4,7 @@ export type Criterion = {
   readonly id: string;
   readonly tag: "core" | "adapter" | "ts-only" | "deferred";
   readonly cases: readonly string[];
+  readonly summary: string;
 };
 
 const heading = /^### ([A-Z]+-\d+)\s*$/;
@@ -21,9 +22,11 @@ export const readCriteria = async (path: string): Promise<readonly Criterion[]> 
     if (id === undefined) continue;
     let tag: Criterion["tag"] | undefined;
     let cases: readonly string[] | undefined;
+    let summary = "";
     for (let cursor = index + 1; cursor < lines.length; cursor += 1) {
       const line = lines[cursor] ?? "";
       if (line.startsWith("### ") || line.startsWith("## ")) break;
+      if (summary === "" && line.trim() !== "" && !line.startsWith("- ")) summary = line.trim();
       const tagged = tagLine.exec(line);
       if (tagged !== null && tagged[1] !== undefined) {
         if (tagged[1] === "core" || tagged[1] === "adapter" || tagged[1] === "ts-only" || tagged[1] === "deferred") {
@@ -36,7 +39,7 @@ export const readCriteria = async (path: string): Promise<readonly Criterion[]> 
       }
     }
     if (tag === undefined || cases === undefined) throw new Error(`${id} is missing tag or cases`);
-    criteria.push({ id, tag, cases });
+    criteria.push({ id, tag, cases, summary });
   }
   return criteria;
 };
