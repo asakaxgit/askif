@@ -6,10 +6,12 @@ import type {
   TypeSafeClient,
   TypeSafeClientConfig,
 } from "@typesafe-ai/sdk";
-import { createAsk, extractImages, looksInjected, makeAskError } from "askif";
+import { createAsk, extractImages, looksInjected, makeAskError, mergeUsage, normalizeDecideMany } from "askif";
 import type {
   Answer,
   Backend,
+  DecideManyOutput,
+  DecideResult,
   DecisionContext,
   DecisionItem,
   Image,
@@ -17,6 +19,7 @@ import type {
   Json,
   Question,
   QuestionResult,
+  Usage,
 } from "askif";
 import { JEV_MAX_IMAGES, assertJevRequestBudget, prepareJevImage } from "./images.js";
 
@@ -253,13 +256,24 @@ export const jev = (options: JevOptions = {}): Backend => {
   // `wire` is what the model reads. `original` is what the answer is checked against,
   // so a rewritten question still validates as the caller's question.
   // `found` already holds images taken from the state. Question instructions and criteria continue it.
+  const usageFromJev = (response: { readonly model?: string; readonly usage?: { readonly input_tokens?: number | null; readonly output_tokens?: number | null } }): Usage => {
+    const input = response.usage?.input_tokens;
+    const output = response.usage?.output_tokens;
+    return {
+      requests: 1,
+      model: response.model ?? model ?? "jev-latest",
+      ...(typeof input === "number" && Number.isFinite(input) ? { inputTokens: input } : {}),
+      ...(typeof output === "number" && Number.isFinite(output) ? { outputTokens: output } : {}),
+    };
+  };
+
   const answerAll = async (
     state: EntryType,
     wire: Readonly<Record<string, Question>>,
     original: Readonly<Record<string, Question>>,
     found: Image[],
     explicit: boolean,
-  ): Promise<Readonly<Record<string, QuestionResult>>> => {
+  ): Promise<DecideResult> => {
     if (state === null) throw makeAskError("UNSUPPORTED_INPUT", "The jev backend does not accept null as the state.");
     const typesafeQuestions: TypeSafeQuestions = Object.fromEntries(
       Object.entries(wire).map(([id, q]) => [id, toTypesafe(q, (value) => encode(value, found, explicit))]),
@@ -287,14 +301,14 @@ export const jev = (options: JevOptions = {}): Backend => {
         results[id] = { error };
       }
     }
-    return results;
+    return { answers: results, usage: usageFromJev(response) };
   };
 
   const packItems = async (
     items: readonly DecisionItem[],
     explicit: boolean,
     protect: boolean,
-  ): Promise<readonly ItemResult[]> => {
+  ): Promise<DecideManyOutput> => {
     const first = items[0];
     if (first === undefined) return [];
     const found: Image[] = [];
@@ -313,8 +327,9 @@ export const jev = (options: JevOptions = {}): Backend => {
     // A single state stays on the normal wire format. Cross-state calls are the ones that get packed.
     if (itemKey.size < 2) {
       const questions = Object.fromEntries(items.map((item) => [item.id, item.question]));
-      const results = await answerAll(only.state, questions, questions, found, explicit);
-      return items.map((item) => toItemResult(item.id, results[item.id]));
+      const { answers, usage } = await answerAll(only.state, questions, questions, found, explicit);
+      const results = items.map((item) => toItemResult(item.id, answers[item.id]));
+      return usage === undefined ? results : { items: results, usage };
     }
     const scoped: { [id: string]: Question } = {};
     const original: { [id: string]: Question } = {};
@@ -324,14 +339,15 @@ export const jev = (options: JevOptions = {}): Backend => {
       scoped[item.id] = scopeQuestion(item.question, key, protect);
       original[item.id] = item.question;
     }
-    const results = await answerAll(
+    const { answers, usage } = await answerAll(
       { items: Object.fromEntries(entries.map((entry) => [entry.key, entry.state])) },
       scoped,
       original,
       found,
       explicit,
     );
-    return items.map((item) => toItemResult(item.id, results[item.id]));
+    const results = items.map((item) => toItemResult(item.id, answers[item.id]));
+    return usage === undefined ? results : { items: results, usage };
   };
 
   // One check per distinct state. `suspected` from askif is reused; a missing flag is scanned once.
@@ -353,7 +369,7 @@ export const jev = (options: JevOptions = {}): Backend => {
     return marked;
   };
 
-  const decideMany = async (items: readonly DecisionItem[], context?: DecisionContext): Promise<readonly ItemResult[]> => {
+  const decideMany = async (items: readonly DecisionItem[], context?: DecisionContext): Promise<DecideManyOutput> => {
     const explicit = context?.images === "explicit";
     const protect = protectPrompts && context?.protection !== false;
     // One state's text must not steer the answer about another. Send a steered state on its own.
@@ -367,6 +383,7 @@ export const jev = (options: JevOptions = {}): Backend => {
       else rest.push(item);
     }
     const byId = new Map<string, ItemResult>();
+    const usages: Usage[] = [];
     const groups = new Map<string, DecisionItem[]>();
     for (const item of alone) {
       const key = JSON.stringify(item.state);
@@ -375,14 +392,20 @@ export const jev = (options: JevOptions = {}): Backend => {
       else group.push(item);
     }
     for (const group of groups.values()) {
-      for (const result of await packItems(group, explicit, protect)) byId.set(result.id, result);
+      const packed = normalizeDecideMany(await packItems(group, explicit, protect));
+      if (packed.usage !== undefined) usages.push(packed.usage);
+      for (const result of packed.items) byId.set(result.id, result);
     }
     if (rest.length > 0) {
-      for (const result of await packItems(rest, explicit, protect)) byId.set(result.id, result);
+      const packed = normalizeDecideMany(await packItems(rest, explicit, protect));
+      if (packed.usage !== undefined) usages.push(packed.usage);
+      for (const result of packed.items) byId.set(result.id, result);
     }
-    return items.map(
+    const results = items.map(
       (item) => byId.get(item.id) ?? { id: item.id, error: makeAskError("BAD_RESPONSE", "TypeSafe returned no answer.") },
     );
+    const usage = mergeUsage(...usages);
+    return usage === undefined ? results : { items: results, usage };
   };
 
   return {

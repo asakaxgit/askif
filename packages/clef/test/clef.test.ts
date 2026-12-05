@@ -1,7 +1,7 @@
 import { readdirSync, readFileSync } from "node:fs";
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createAsk, image, isAskError } from "askif";
+import { createAsk, image, isAskError, normalizeDecide } from "askif";
 import type { Json } from "askif";
 import { clef } from "../src/index.js";
 import * as fixture from "../../askif/test/fixtures/system-one.js";
@@ -84,20 +84,28 @@ test("the Clef backend sends and reads the System One format over REST", async (
 
 test("matches the shared System One contract (same fixture as @askif/jev)", async () => {
   const bodies: unknown[] = [];
-  const answers = await clef({
-    accountId: "a",
-    apiToken: "t",
-    fetch: async (_url, init) => {
-      bodies.push(JSON.parse(String(init?.body)));
-      return envelope({ model: "@cf/cloudflare/clef", answers: fixture.wireAnswers, usage: { input_tokens: 1, output_tokens: 0 } });
-    },
-  }).decide(fixture.state, fixture.questions);
+  const decided = normalizeDecide(
+    await clef({
+      accountId: "a",
+      apiToken: "t",
+      fetch: async (_url, init) => {
+        bodies.push(JSON.parse(String(init?.body)));
+        return envelope({ model: "@cf/cloudflare/clef", answers: fixture.wireAnswers, usage: { input_tokens: 1, output_tokens: 0 } });
+      },
+    }).decide(fixture.state, fixture.questions),
+  );
 
   const body = bodies[0];
   assert.ok(isRecord(body));
   assert.deepEqual(body["state"], fixture.state);
   assert.deepEqual(body["questions"], fixture.wireQuestions);
-  assert.deepEqual(answers, fixture.expectedAnswers);
+  assert.deepEqual(decided.answers, fixture.expectedAnswers);
+  assert.deepEqual(decided.usage, {
+    requests: 1,
+    model: "@cf/cloudflare/clef",
+    inputTokens: 1,
+    outputTokens: 0,
+  });
 });
 
 test("the Clef backend works through a Workers AI binding", async () => {
@@ -110,13 +118,19 @@ test("the Clef backend works through a Workers AI binding", async () => {
       },
     },
   });
-  const answers = await backend.decide(
-    "x",
-    {
+  const { answers } = normalizeDecide(
+    await backend.decide("x", {
       q0: { kind: "yesno", instructions: "ok?" },
-      q1: { kind: "choice", instructions: "which?", options: [{ key: "returns", description: null }, { key: "billing", description: null }] },
+      q1: {
+        kind: "choice",
+        instructions: "which?",
+        options: [
+          { key: "returns", description: null },
+          { key: "billing", description: null },
+        ],
+      },
       q2: { kind: "scale", instructions: "how?", levels: ["a", "b", "c"] },
-    },
+    }),
   );
   assert.equal(seen[0]?.model, "@cf/cloudflare/clef");
   assert.deepEqual(answers["q0"], { kind: "yesno", probability: 0.97 });

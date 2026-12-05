@@ -3,6 +3,7 @@ export { ASK_ERROR_CODES, isAskError, makeAskError } from "./errors.js";
 export { fallback, shouldFallback } from "./fallback.js";
 export type { FallbackOptions } from "./fallback.js";
 export type { AskError, AskErrorCode } from "./errors.js";
+export { isUsage, mergeUsage, normalizeDecide, normalizeDecideMany, usageFields } from "./usage.js";
 export {
   DEFAULT_PROTECTION,
   HIDDEN_CHARS,

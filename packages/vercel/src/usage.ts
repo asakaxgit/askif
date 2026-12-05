@@ -1,5 +1,5 @@
 import { isAskError, makeAskError } from "askif";
-import type { Question, QuestionResult } from "askif";
+import type { DecideResult, Question, Usage } from "askif";
 import { readAnswers } from "./map.js";
 
 /** Token counts and AI Gateway cost strings from one decide or `/v1/evaluate` response. */
@@ -14,6 +14,15 @@ export type VercelUsage = {
   readonly surchargeCost?: string;
   readonly generationId?: string;
 };
+
+/** Core askif usage fields from a gateway report. Extra gateway fields stay on `VercelUsage`. */
+export const toAskUsage = (report: VercelUsage): Usage => ({
+  requests: 1,
+  model: report.model,
+  ...(report.inputTokens === undefined ? {} : { inputTokens: report.inputTokens }),
+  ...(report.outputTokens === undefined ? {} : { outputTokens: report.outputTokens }),
+  ...(report.cost === undefined ? {} : { cost: report.cost }),
+});
 
 const isRecord = (value: unknown): value is Readonly<Record<string, unknown>> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
@@ -63,17 +72,20 @@ export const readUsage = (body: unknown, fallbackModel: string): VercelUsage => 
 
 /**
  * Reports usage, then maps answers. Usage is reported whenever the body is an object,
- * including when a later answer is unreadable.
+ * including when a later answer is unreadable. The return includes askif `usage` so
+ * `ask.if` / `ask.switch` / `ask.score` results can surface tokens and cost.
  */
 export const finish = (
   body: unknown,
   fallbackModel: string,
   questions: Readonly<Record<string, Question>>,
   onUsage: ((usage: VercelUsage) => void) | undefined,
-): Readonly<Record<string, QuestionResult>> => {
-  if (onUsage !== undefined && isRecord(body)) onUsage(readUsage(body, fallbackModel));
+): DecideResult => {
+  const report = isRecord(body) ? readUsage(body, fallbackModel) : undefined;
+  if (onUsage !== undefined && report !== undefined) onUsage(report);
   const record = isRecord(body) ? body : undefined;
-  return readAnswers(questions, record?.["answers"], record?.["providerMetadata"]);
+  const answers = readAnswers(questions, record?.["answers"], record?.["providerMetadata"]);
+  return report === undefined ? { answers } : { answers, usage: toAskUsage(report) };
 };
 
 const refusalIds = (error: unknown): readonly string[] | undefined => {

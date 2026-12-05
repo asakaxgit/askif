@@ -1,6 +1,6 @@
 import type { ClientOptions, OpenAI } from "openai";
-import { base64Source, clipUntrusted, createAsk, extractImages, makeAskError } from "askif";
-import type { Answer, Backend, DecisionContext, Image, Json, Question } from "askif";
+import { base64Source, clipUntrusted, createAsk, extractImages, makeAskError, mergeUsage } from "askif";
+import type { Answer, Backend, DecisionContext, Image, Json, Question, Usage } from "askif";
 
 // Re-exported so a caller connecting to Azure OpenAI or Amazon Bedrock
 // doesn't need a separate `npm install openai` just for one class — both are
@@ -359,7 +359,25 @@ export const openai = (options: OpenAIOptions = {}): Backend => {
       throw error;
     }));
 
-  const askOne = async (state: Json, question: Question, protectPrompts: boolean, explicit: boolean): Promise<Answer> => {
+  const usageOf = (completion: ChatCompletion): Usage => {
+    const prompt = completion.usage?.prompt_tokens;
+    const completionTokens = completion.usage?.completion_tokens;
+    return {
+      requests: 1,
+      model: completion.model || model,
+      ...(typeof prompt === "number" && Number.isFinite(prompt) ? { inputTokens: prompt } : {}),
+      ...(typeof completionTokens === "number" && Number.isFinite(completionTokens)
+        ? { outputTokens: completionTokens }
+        : {}),
+    };
+  };
+
+  const askOne = async (
+    state: Json,
+    question: Question,
+    protectPrompts: boolean,
+    explicit: boolean,
+  ): Promise<{ readonly answer: Answer; readonly usage: Usage }> => {
     const schema = schemaFor(question);
     const { state: text, images } = extractImages(state, explicit ? { only: "image" } : {});
     const nonce = protectPrompts ? nonceFor(renderJson(text)) : undefined;
@@ -380,7 +398,7 @@ export const openai = (options: OpenAIOptions = {}): Backend => {
       ...reasoningEffort,
       ...params,
     });
-    return fromCompletion(question, completion, schemaInPrompt);
+    return { answer: fromCompletion(question, completion, schemaInPrompt), usage: usageOf(completion) };
   };
 
   return {
@@ -390,12 +408,15 @@ export const openai = (options: OpenAIOptions = {}): Backend => {
     decide: async (state, questions, context?: DecisionContext) => {
       const protectPrompts = protection && context?.protection !== false;
       const explicit = context?.images === "explicit";
-      const entries = await Promise.all(
-        Object.entries(questions).map(
-          async ([id, question]) => [id, await askOne(state, question, protectPrompts, explicit)] as const,
-        ),
+      const parts = await Promise.all(
+        Object.entries(questions).map(async ([id, question]) => {
+          const part = await askOne(state, question, protectPrompts, explicit);
+          return [id, part] as const;
+        }),
       );
-      return Object.fromEntries(entries);
+      const answers = Object.fromEntries(parts.map(([id, part]) => [id, part.answer]));
+      const usage = mergeUsage(...parts.map(([, part]) => part.usage));
+      return usage === undefined ? answers : { answers, usage };
     },
   };
 };

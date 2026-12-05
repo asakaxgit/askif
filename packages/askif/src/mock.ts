@@ -7,6 +7,7 @@ import type {
   ItemResult,
   Question,
   State,
+  Usage,
 } from "./types.js";
 
 export type MockCall = {
@@ -25,6 +26,8 @@ export type MockOptions = {
   readonly multiState?: boolean;
   /** Image source kinds to advertise as `imageSources`, e.g. `["url"]`. Default: base64 only. */
   readonly imageSources?: Backend["imageSources"];
+  /** Reported on every `decide` / `decideMany` when set. */
+  readonly usage?: Usage;
 };
 
 export type MockBackend = Backend & {
@@ -52,13 +55,11 @@ export const mock = (
   const calls: MockCall[] = [];
   const manyCalls: DecisionItem[][] = [];
   const manyContexts: (DecisionContext | undefined)[] = [];
-  const decideMany = async (
-    items: readonly DecisionItem[],
-    context?: DecisionContext,
-  ): Promise<readonly ItemResult[]> => {
+  const usage = options?.usage;
+  const decideMany = async (items: readonly DecisionItem[], context?: DecisionContext) => {
     manyCalls.push([...items]);
     manyContexts.push(context);
-    return Promise.all(
+    const results = await Promise.all(
       items.map(async (item): Promise<ItemResult> => {
         try {
           return { id: item.id, answer: await answer(item.question, item.state) };
@@ -67,6 +68,7 @@ export const mock = (
         }
       }),
     );
+    return usage === undefined ? results : { items: results, usage };
   };
   return {
     name: "mock",
@@ -81,7 +83,8 @@ export const mock = (
       const entries = await Promise.all(
         Object.entries(questions).map(async ([id, q]) => [id, await answer(q, state)] as const),
       );
-      return Object.fromEntries(entries);
+      const answers = Object.fromEntries(entries);
+      return usage === undefined ? answers : { answers, usage };
     },
   };
 };

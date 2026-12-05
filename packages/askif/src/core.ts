@@ -39,10 +39,12 @@ import type {
   SwitchChain,
   SwitchResult,
   UnsureOptions,
+  Usage,
   YesNoAnswer,
   YesNoCriteria,
   YesNoQuestion,
 } from "./types.js";
+import { mergeUsage, normalizeDecide, normalizeDecideMany, usageFields } from "./usage.js";
 
 const DEFAULTS = {
   threshold: 0.5,
@@ -151,14 +153,22 @@ type Pending = {
   /** One injection scan of `state`, shared by every question in the batch. */
   readonly suspected: boolean;
   readonly context: DecisionContext;
-  readonly resolve: (answer: Answer) => void;
+  readonly resolve: (answer: Answer, usage?: Usage) => void;
   readonly reject: (error: unknown) => void;
 };
 
 type Ticket = {
   readonly answer: Promise<Answer>;
+  readonly usage: Promise<Usage | undefined>;
   readonly suspected: boolean;
   readonly routeUnsure: boolean;
+};
+
+type Answered = {
+  readonly answer: Answer;
+  readonly suspected: boolean;
+  readonly routeUnsure: boolean;
+  readonly usage: Usage | undefined;
 };
 
 type Batch = {
@@ -221,12 +231,17 @@ export const createAsk = (init: { readonly backend: Backend } & AskOptions): Ask
 
   const isFailure = (result: QuestionResult): result is { readonly error: unknown } => !("kind" in result);
 
-  const accept = (backend: Backend, item: Pending, result: QuestionResult | undefined): void => {
+  const accept = (
+    backend: Backend,
+    item: Pending,
+    result: QuestionResult | undefined,
+    usage?: Usage,
+  ): void => {
     if (result === undefined || isFailure(result)) {
       item.reject(badAnswer(backend, item, result === undefined ? undefined : result.error));
       return;
     }
-    if (result.kind === item.question.kind) item.resolve(result);
+    if (result.kind === item.question.kind) item.resolve(result, usage);
     else item.reject(badAnswer(backend, item));
   };
 
@@ -303,8 +318,8 @@ export const createAsk = (init: { readonly backend: Backend } & AskOptions): Ask
     if (first === undefined) return;
     const questions = Object.fromEntries(items.map((item, i) => [`q${i}`, item.question]));
     try {
-      const answers = await backend.decide(first.state, questions, first.context);
-      items.forEach((item, i) => accept(backend, item, answers[`q${i}`]));
+      const { answers, usage } = normalizeDecide(await backend.decide(first.state, questions, first.context));
+      items.forEach((item, i) => accept(backend, item, answers[`q${i}`], usage));
     } catch (error) {
       rejectAll(backend, items, error);
     }
@@ -327,13 +342,13 @@ export const createAsk = (init: { readonly backend: Backend } & AskOptions): Ask
       suspected: item.suspected,
     }));
     try {
-      const results = await decideMany(payload, items[0]?.context);
+      const { items: results, usage } = normalizeDecideMany(await decideMany(payload, items[0]?.context));
       const byId = new Map(results.map((result) => [result.id, result]));
       items.forEach((item, i) => {
         const result = byId.get(`q${i}`);
-        if (result === undefined) accept(backend, item, undefined);
-        else if ("error" in result) accept(backend, item, { error: result.error });
-        else accept(backend, item, result.answer);
+        if (result === undefined) accept(backend, item, undefined, usage);
+        else if ("error" in result) accept(backend, item, { error: result.error }, usage);
+        else accept(backend, item, result.answer, usage);
       });
     } catch (error) {
       rejectAll(backend, items, error);
@@ -417,6 +432,10 @@ export const createAsk = (init: { readonly backend: Backend } & AskOptions): Ask
   const enqueue = (backend: Backend, state: State, question: Question, options: CallOptions): Ticket => {
     let suspected = false;
     let routeUnsure = false;
+    let settleUsage: (usage: Usage | undefined) => void = () => undefined;
+    const usage = new Promise<Usage | undefined>((resolveUsage) => {
+      settleUsage = resolveUsage;
+    });
     const answer = new Promise<Answer>((resolve, reject) => {
       try {
         const protection = effectiveProtection(config.protection, options.protection);
@@ -441,6 +460,7 @@ export const createAsk = (init: { readonly backend: Backend } & AskOptions): Ask
             ? `The ${backend.name} backend can't fetch ${unread.source.kind} images. Pass resolveImage to createAsk to download them.`
             : undefined);
         if (problem !== undefined) {
+          settleUsage(undefined);
           reject(makeAskError("UNSUPPORTED_INPUT", problem));
           return;
         }
@@ -455,8 +475,14 @@ export const createAsk = (init: { readonly backend: Backend } & AskOptions): Ask
           remote: unread !== undefined,
           context,
           suspected,
-          resolve,
-          reject,
+          resolve: (value, reported) => {
+            settleUsage(reported);
+            resolve(value);
+          },
+          reject: (error) => {
+            settleUsage(undefined);
+            reject(error);
+          },
         });
         if (!flushScheduled) {
           flushScheduled = true;
@@ -465,10 +491,11 @@ export const createAsk = (init: { readonly backend: Backend } & AskOptions): Ask
           queueMicrotask(() => queueMicrotask(flush));
         }
       } catch (error) {
+        settleUsage(undefined);
         reject(error);
       }
     });
-    return { answer, suspected, routeUnsure };
+    return { answer, usage, suspected, routeUnsure };
   };
 
   const cleanDescription = (value: Description, protection: ProtectionConfig | false): Description =>
@@ -484,7 +511,7 @@ export const createAsk = (init: { readonly backend: Backend } & AskOptions): Ask
     state: State,
     question: YesNoQuestion,
     options: CallOptions,
-  ): Promise<{ readonly answer: YesNoAnswer; readonly suspected: boolean; readonly routeUnsure: boolean }> => {
+  ): Promise<Answered & { readonly answer: YesNoAnswer }> => {
     const protection = protectionOf(options);
     const { criteria } = question;
     const cleaned: YesNoQuestion =
@@ -503,9 +530,9 @@ export const createAsk = (init: { readonly backend: Backend } & AskOptions): Ask
                 }),
           };
     const ticket = enqueue(backend, state, cleaned, options);
-    const answer = await ticket.answer;
+    const [answer, usage] = await Promise.all([ticket.answer, ticket.usage]);
     if (answer.kind !== "yesno") throw makeAskError("BAD_RESPONSE", "Expected a yes/no answer.");
-    return { answer, suspected: ticket.suspected, routeUnsure: ticket.routeUnsure };
+    return { answer, suspected: ticket.suspected, routeUnsure: ticket.routeUnsure, usage };
   };
 
   const askChoice = async (
@@ -513,7 +540,7 @@ export const createAsk = (init: { readonly backend: Backend } & AskOptions): Ask
     state: State,
     question: ChoiceQuestion,
     options: CallOptions,
-  ): Promise<{ readonly answer: ChoiceAnswer; readonly suspected: boolean; readonly routeUnsure: boolean }> => {
+  ): Promise<Answered & { readonly answer: ChoiceAnswer }> => {
     const protection = protectionOf(options);
     const cleaned: ChoiceQuestion =
       protection === false
@@ -527,9 +554,9 @@ export const createAsk = (init: { readonly backend: Backend } & AskOptions): Ask
             })),
           };
     const ticket = enqueue(backend, state, cleaned, options);
-    const answer = await ticket.answer;
+    const [answer, usage] = await Promise.all([ticket.answer, ticket.usage]);
     if (answer.kind !== "choice") throw makeAskError("BAD_RESPONSE", "Expected a choice answer.");
-    return { answer, suspected: ticket.suspected, routeUnsure: ticket.routeUnsure };
+    return { answer, suspected: ticket.suspected, routeUnsure: ticket.routeUnsure, usage };
   };
 
   const askScale = async (
@@ -537,7 +564,7 @@ export const createAsk = (init: { readonly backend: Backend } & AskOptions): Ask
     state: State,
     question: ScaleQuestion,
     options: CallOptions,
-  ): Promise<{ readonly answer: ScaleAnswer; readonly suspected: boolean; readonly routeUnsure: boolean }> => {
+  ): Promise<Answered & { readonly answer: ScaleAnswer }> => {
     const protection = protectionOf(options);
     const cleaned: ScaleQuestion =
       protection === false
@@ -548,7 +575,7 @@ export const createAsk = (init: { readonly backend: Backend } & AskOptions): Ask
             levels: question.levels.map((level) => cleanDescription(level, protection)),
           };
     const ticket = enqueue(backend, state, cleaned, options);
-    const answer = await ticket.answer;
+    const [answer, usage] = await Promise.all([ticket.answer, ticket.usage]);
     if (answer.kind !== "scale") throw makeAskError("BAD_RESPONSE", "Expected a scale answer.");
     if (answer.probabilities.length !== cleaned.levels.length) {
       throw makeAskError(
@@ -556,7 +583,7 @@ export const createAsk = (init: { readonly backend: Backend } & AskOptions): Ask
         `Expected ${cleaned.levels.length} level probabilities, got ${answer.probabilities.length}.`,
       );
     }
-    return { answer, suspected: ticket.suspected, routeUnsure: ticket.routeUnsure };
+    return { answer, suspected: ticket.suspected, routeUnsure: ticket.routeUnsure, usage };
   };
 
   /* ----------------------------- yes/no ----------------------------- */
@@ -572,9 +599,19 @@ export const createAsk = (init: { readonly backend: Backend } & AskOptions): Ask
     state: State,
     condition: string,
     options: IfOptions = {},
-  ): Promise<{ readonly probability: number; readonly suspected: boolean; readonly routeUnsure: boolean }> => {
+  ): Promise<{
+    readonly probability: number;
+    readonly suspected: boolean;
+    readonly routeUnsure: boolean;
+    readonly usage: Usage | undefined;
+  }> => {
     const result = await askYesNo(backendOf(options), state, yesNoQuestion(condition, options.criteria), options);
-    return { probability: result.answer.probability, suspected: result.suspected, routeUnsure: result.routeUnsure };
+    return {
+      probability: result.answer.probability,
+      suspected: result.suspected,
+      routeUnsure: result.routeUnsure,
+      usage: result.usage,
+    };
   };
 
   const probability = async (state: State, condition: string, options: IfOptions = {}): Promise<number> =>
@@ -614,8 +651,9 @@ export const createAsk = (init: { readonly backend: Backend } & AskOptions): Ask
       const outcomes = await Promise.all(conditions.map((c) => measure(state, c.condition, c.options)));
       const probabilities = outcomes.map((outcome) => outcome.probability);
       const suspected = outcomes.some((outcome) => outcome.suspected);
+      const usage = mergeUsage(...outcomes.map((outcome) => outcome.usage));
       const unsureIndexes: number[] = [];
-      const base = { probabilities, unsureIndexes, ...injectionFlags(suspected) };
+      const base = { probabilities, unsureIndexes, ...injectionFlags(suspected), ...usageFields(usage) };
 
       const unsureAt = async (index: number): Promise<IfResult> => {
         const result: IfUnsureResult = {
@@ -690,7 +728,7 @@ export const createAsk = (init: { readonly backend: Backend } & AskOptions): Ask
     const runner = makeRunner(async (): Promise<SwitchResult<string>> => {
       const backend = backendOf(options);
       checkCount("options", cases.length, backend.limits?.maxOptions);
-      const { answer, suspected, routeUnsure } = await askChoice(
+      const { answer, suspected, routeUnsure, usage } = await askChoice(
         backend,
         state,
         {
@@ -717,6 +755,7 @@ export const createAsk = (init: { readonly backend: Backend } & AskOptions): Ask
         confidence,
         ranking,
         ...injectionFlags(suspected),
+        ...usageFields(usage),
       } satisfies SwitchResult<string>;
 
       const handler = unsure ? unsureHandler : cases.find((c) => c.key === top.key)?.handler;
@@ -793,7 +832,7 @@ export const createAsk = (init: { readonly backend: Backend } & AskOptions): Ask
     const runner = makeRunner(async (): Promise<ScoreResult<string>> => {
       const backend = backendOf(options);
       checkCount("levels", levels.length, backend.limits?.maxLevels);
-      const { answer, suspected, routeUnsure } = await askScale(
+      const { answer, suspected, routeUnsure, usage } = await askScale(
         backend,
         state,
         {
@@ -825,6 +864,7 @@ export const createAsk = (init: { readonly backend: Backend } & AskOptions): Ask
         confidence,
         probabilities,
         ...injectionFlags(suspected),
+        ...usageFields(usage),
       } satisfies ScoreResult<string>;
 
       await (unsure ? unsureHandler : top.handler)?.(result);

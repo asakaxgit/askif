@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { APIError, BedrockOpenAI, OpenAI } from "openai";
-import { confidenceOf, createAsk, image, imageUrl, isAskError } from "askif";
+import { confidenceOf, createAsk, image, imageUrl, isAskError, normalizeDecide } from "askif";
 import type { Json } from "askif";
 import { openai } from "../src/index.js";
 
@@ -283,13 +283,18 @@ test("calling decide directly fires one request per question", async () => {
   const bodies: Json[] = [];
   const client = routedClient({ yesno_answer: JSON.stringify({ probability: 0.9 }) }, bodies);
   const backend = openai({ client });
-  const answers = await backend.decide("cat", {
-    q0: { kind: "yesno", instructions: { condition: "is animal", question: "?" } },
-    q1: { kind: "yesno", instructions: { condition: "is a vehicle", question: "?" } },
-  });
+  const { answers, usage } = normalizeDecide(
+    await backend.decide("cat", {
+      q0: { kind: "yesno", instructions: { condition: "is animal", question: "?" } },
+      q1: { kind: "yesno", instructions: { condition: "is a vehicle", question: "?" } },
+    }),
+  );
   assert.equal(bodies.length, 2);
   assert.deepEqual(answers["q0"], { kind: "yesno", probability: 0.9 });
   assert.deepEqual(answers["q1"], { kind: "yesno", probability: 0.9 });
+  assert.equal(usage?.requests, 2);
+  assert.equal(usage?.inputTokens, 20);
+  assert.equal(usage?.outputTokens, 10);
 });
 
 test("a BedrockOpenAI client keeps its endpoint and bearer auth, and the given model id", async () => {
@@ -774,9 +779,11 @@ const looseReplies: ReadonlyArray<{ readonly name: string; readonly content: str
 for (const { name, content } of looseReplies) {
   test(`structuredOutput: "prompt" parses ${name}`, async () => {
     const client = scriptedClient([content], []);
-    const answers = await openai({ client, structuredOutput: "prompt" }).decide("cat", {
-      q: { kind: "yesno", instructions: "is an animal" },
-    });
+    const { answers } = normalizeDecide(
+      await openai({ client, structuredOutput: "prompt" }).decide("cat", {
+        q: { kind: "yesno", instructions: "is an animal" },
+      }),
+    );
     assert.deepEqual(answers, { q: { kind: "yesno", probability: 0.8 } });
   });
 }

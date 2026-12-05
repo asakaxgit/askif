@@ -1,6 +1,14 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createAsk, fallback, isAskError, makeAskError, shouldFallback } from "../src/index.js";
+import {
+  createAsk,
+  fallback,
+  isAskError,
+  makeAskError,
+  normalizeDecide,
+  normalizeDecideMany,
+  shouldFallback,
+} from "../src/index.js";
 import type { Answer, Backend, DecisionItem, ItemResult, Question, QuestionResult, State } from "../src/index.js";
 
 const yesno = (instructions: string): Question => ({ kind: "yesno", instructions });
@@ -124,9 +132,11 @@ test("a successful primary is not sent to the fallback", async () => {
     },
   };
   const notices: unknown[] = [];
-  const result = await fallback(primary, secondary, { onFallback: (error) => notices.push(error) }).decide("cat", {
-    q: yesno("is animal"),
-  });
+  const result = normalizeDecide(
+    await fallback(primary, secondary, { onFallback: (error) => notices.push(error) }).decide("cat", {
+      q: yesno("is animal"),
+    }),
+  ).answers;
   assert.equal(fallbackCalls, 0);
   assert.deepEqual(notices, []);
   assert.deepEqual(result["q"], yes(0.8));
@@ -138,7 +148,7 @@ test("a per-question error is not a failed call", async () => {
     name: "jev",
     decide: async () => ({ q: { error: makeAskError("BAD_RESPONSE", "wrong shape") } }),
   };
-  const result = await fallback(primary, secondary).decide("cat", { q: yesno("is animal") });
+  const result = normalizeDecide(await fallback(primary, secondary).decide("cat", { q: yesno("is animal") })).answers;
   const answer = result["q"];
   assert.ok(answer !== undefined && "error" in answer);
   assert.equal(calls.length, 0);
@@ -154,10 +164,11 @@ test("network, timeout, 5xx, and auth failures fall back", async () => {
   for (const error of failures) {
     const { backend: secondary, calls } = recording();
     const notices: unknown[] = [];
-    const result = await fallback(throwing(error), secondary, { onFallback: (caught) => notices.push(caught) }).decide(
-      "cat",
-      { q: yesno("is animal") },
-    );
+    const result = normalizeDecide(
+      await fallback(throwing(error), secondary, { onFallback: (caught) => notices.push(caught) }).decide("cat", {
+        q: yesno("is animal"),
+      }),
+    ).answers;
     assert.equal(calls.length, 1, error.message);
     assert.equal(notices.length, 1, error.message);
     assert.deepEqual(result["q"], yes());
@@ -214,8 +225,7 @@ test("decideMany falls back one state at a time when the secondary has no multiS
     { id: "b", state: { id: "1" }, question: yesno("is a question") },
     { id: "c", state: { id: "2" }, question: yesno("is a farewell") },
   ];
-  const results = await wrapped.decideMany?.(items);
-  assert.ok(results !== undefined);
+  const results = normalizeDecideMany(await wrapped.decideMany?.(items) ?? []).items;
   assert.equal(many.length, 0);
   assert.equal(calls.length, 3);
   assert.deepEqual(
@@ -232,10 +242,10 @@ test("decideMany keeps one secondary call when that backend accepts the batch", 
     { id: "a", state: "one", question: yesno("is animal") },
     { id: "b", state: "two", question: yesno("is mineral") },
   ];
-  const results = await fallback(primary, secondary).decideMany?.(items);
+  const results = normalizeDecideMany((await fallback(primary, secondary).decideMany?.(items)) ?? []).items;
   assert.equal(many.length, 1);
   assert.equal(calls.length, 0);
-  assert.equal(results?.length, 2);
+  assert.equal(results.length, 2);
 });
 
 test("a 429 from decideMany does not fall back", async () => {

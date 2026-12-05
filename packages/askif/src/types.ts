@@ -171,6 +171,25 @@ export type BackendLimits = {
  */
 export type QuestionResult = Answer | { readonly error: unknown };
 
+/**
+ * Token counts and optional billed cost from one or more backend calls.
+ * Backends that do not report usage omit this; ask results then omit `usage` too.
+ */
+export type Usage = {
+  /** How many provider requests contributed. */
+  readonly requests?: number;
+  readonly inputTokens?: number;
+  readonly outputTokens?: number;
+  /**
+   * Billed amount when the provider reports one. Kept as a decimal string so
+   * gateway precision is not rounded through a binary float on the wire.
+   * When several calls report cost, askif sums the numeric strings.
+   */
+  readonly cost?: string;
+  /** Model id when every contributing call used the same one. */
+  readonly model?: string;
+};
+
 /** One question about one state, as `decideMany` receives it. */
 export type DecisionItem = {
   /** Matches the id on the corresponding {@link ItemResult}. */
@@ -190,6 +209,24 @@ export type ItemResult =
   | { readonly id: string; readonly answer: Answer }
   | { readonly id: string; readonly error: unknown };
 
+/** Enriched `decide` return. A plain answer map is still accepted. */
+export type DecideResult = {
+  readonly answers: Readonly<Record<string, QuestionResult>>;
+  readonly usage?: Usage;
+};
+
+/** What `Backend.decide` may return. */
+export type DecideOutput = Readonly<Record<string, QuestionResult>> | DecideResult;
+
+/** Enriched `decideMany` return. A plain item list is still accepted. */
+export type DecideManyResult = {
+  readonly items: readonly ItemResult[];
+  readonly usage?: Usage;
+};
+
+/** What `Backend.decideMany` may return. */
+export type DecideManyOutput = readonly ItemResult[] | DecideManyResult;
+
 /** Anything that can answer yes/no, choice, and scale questions. */
 export type Backend = {
   readonly name: string;
@@ -207,12 +244,14 @@ export type Backend = {
   /**
    * Answer every question about one state. Keys in the result match keys in `questions`.
    * A value of `{ error }` fails only that question.
+   * Return `{ answers, usage }` when the provider reports tokens or cost; a plain
+   * answer map is still valid and leaves `usage` off the ask result.
    */
   readonly decide: (
     state: State,
     questions: Readonly<Record<string, Question>>,
     context?: DecisionContext,
-  ) => Promise<Readonly<Record<string, QuestionResult>>>;
+  ) => Promise<DecideOutput>;
   /**
    * Answer a list of (state, question) items in one call.
    * Required when `multiState` is true; ignored otherwise.
@@ -220,11 +259,12 @@ export type Backend = {
    * Distinct states here hold at most `limits.maxImages` images in total, and each state is
    * unchanged, so `extractImages` numbers from 1 inside that state. For one flat image list,
    * call `extractImages(state, { from })` and keep `from` running across states, in this order.
+   * Return `{ items, usage }` when the provider reports tokens or cost.
    */
   readonly decideMany?: (
     items: readonly DecisionItem[],
     context?: DecisionContext,
-  ) => Promise<readonly ItemResult[]>;
+  ) => Promise<DecideManyOutput>;
 };
 
 /* -------------------------------------------------------------------------- */
@@ -295,6 +335,8 @@ type IfResultBase = {
   readonly unsureIndexes: readonly number[];
   /** Set when the state tried to steer the answer. Present even if no `.unsure()` handler was attached. */
   readonly flags?: readonly "suspected_injection"[];
+  /** Tokens / cost from the backend call(s) that answered this chain, when reported. */
+  readonly usage?: Usage;
 };
 
 /** The `if` condition held. */
@@ -345,6 +387,8 @@ export type SwitchResult<C extends string, All extends string = string> = {
   readonly ranking: readonly Ranked<All>[];
   /** Set when the state tried to steer the answer. */
   readonly flags?: readonly "suspected_injection"[];
+  /** Tokens / cost from the backend call that answered this switch, when reported. */
+  readonly usage?: Usage;
 };
 
 export type ScoreResult<L extends string> = {
@@ -362,6 +406,8 @@ export type ScoreResult<L extends string> = {
   readonly probabilities: readonly number[];
   /** Set when the state tried to steer the answer. */
   readonly flags?: readonly "suspected_injection"[];
+  /** Tokens / cost from the backend call that answered this score, when reported. */
+  readonly usage?: Usage;
 };
 
 /** What an unsure condition does to the rest of an `.elseif()` chain. */

@@ -1,5 +1,5 @@
 import { base64Source, clipUntrusted, createAsk, extractImages, isAskError, makeAskError } from "askif";
-import type { Answer, Backend, DecisionContext, Image, Json, Question } from "askif";
+import type { Answer, Backend, DecisionContext, Image, Json, Question, Usage } from "askif";
 import { stripJpegMetadataBase64 } from "./jpeg.js";
 
 export type ClefModel = "clef" | "clef-flash";
@@ -270,8 +270,33 @@ export const clef = (options: ClefOptions = {}): Backend => {
       }
       const answers = isRecord(result) ? result["answers"] : undefined;
       if (!isRecord(answers)) throw makeAskError("BAD_RESPONSE", "Clef returned no answers.");
-      return Object.fromEntries(Object.entries(questions).map(([id, q]) => [id, fromClef(q, answers[id])]));
+      const mapped = Object.fromEntries(Object.entries(questions).map(([id, q]) => [id, fromClef(q, answers[id])]));
+      const usage = usageFromClef(result, modelId);
+      return usage === undefined ? mapped : { answers: mapped, usage };
     },
+  };
+};
+
+const usageFromClef = (result: unknown, modelId: string): Usage | undefined => {
+  if (!isRecord(result)) return undefined;
+  const raw = isRecord(result["usage"]) ? result["usage"] : undefined;
+  const inputTokens =
+    raw !== undefined && typeof raw["input_tokens"] === "number" && Number.isFinite(raw["input_tokens"])
+      ? raw["input_tokens"]
+      : undefined;
+  const outputTokens =
+    raw !== undefined && typeof raw["output_tokens"] === "number" && Number.isFinite(raw["output_tokens"])
+      ? raw["output_tokens"]
+      : undefined;
+  const reportedModel = typeof result["model"] === "string" ? result["model"] : modelId;
+  if (inputTokens === undefined && outputTokens === undefined) {
+    return { requests: 1, model: reportedModel };
+  }
+  return {
+    requests: 1,
+    model: reportedModel,
+    ...(inputTokens === undefined ? {} : { inputTokens }),
+    ...(outputTokens === undefined ? {} : { outputTokens }),
   };
 };
 
