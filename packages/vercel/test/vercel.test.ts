@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createAsk, image, isAskError } from "askif";
+import { createAsk, image, isAskError, normalizeDecide } from "askif";
 import type { Question } from "askif";
 import { vercel, vercelDecide } from "../src/index.js";
 import type { VercelDecideInput, VercelUsage } from "../src/index.js";
@@ -85,8 +85,16 @@ test("POST /v1/evaluate sends one request for yes/no, choice, and scale", async 
   assert.equal(odd, true);
   assert.equal(team.choice, "returns");
   assert.equal(team.confidence, 0.42);
+  assert.deepEqual(team.usage, {
+    requests: 1,
+    model: "typesafe-ai/jev",
+    inputTokens: 12,
+    outputTokens: 4,
+    cost: "0.00001155",
+  });
   assert.equal(severity.level, "b");
   assert.equal(severity.confidence, 0.35);
+  assert.deepEqual(severity.usage, team.usage);
   assert.equal(seen.length, 1);
   const call = seen[0];
   assert.ok(call);
@@ -258,22 +266,24 @@ test("a bad body still reports usage; a refusal fails only that question", async
   );
   assert.deepEqual(usage, [{ model: "typesafe-ai/jev", inputTokens: 3, outputTokens: 1, cost: "0.25" }]);
 
-  const answers = await vercel({
-    apiKey: "k",
-    fetch: async () =>
-      new Response(
-        JSON.stringify({
-          answers: {
-            kept: { type: "boolean", probability: 0.8 },
-            refused: { type: "refusal" },
-          },
-        }),
-        { status: 200 },
-      ),
-  }).decide("x", {
-    kept: { kind: "yesno", instructions: "kept?" },
-    refused: { kind: "yesno", instructions: "refused?" },
-  });
+  const { answers } = normalizeDecide(
+    await vercel({
+      apiKey: "k",
+      fetch: async () =>
+        new Response(
+          JSON.stringify({
+            answers: {
+              kept: { type: "boolean", probability: 0.8 },
+              refused: { type: "refusal" },
+            },
+          }),
+          { status: 200 },
+        ),
+    }).decide("x", {
+      kept: { kind: "yesno", instructions: "kept?" },
+      refused: { kind: "yesno", instructions: "refused?" },
+    }),
+  );
   assert.deepEqual(answers["kept"], { kind: "yesno", probability: 0.8 });
   const refused = answers["refused"];
   assert.ok(refused && "error" in refused && isAskError(refused.error));
@@ -281,29 +291,31 @@ test("a bad body still reports usage; a refusal fails only that question", async
 });
 
 test("missing distributions become a one-hot or a two-point score, with confidence 0", async () => {
-  const answers = await vercel({
-    apiKey: "k",
-    fetch: async () =>
-      new Response(
-        JSON.stringify({
-          answers: {
-            picked: { type: "choice", choice: "a", probabilities: {} },
-            rated: { type: "score", score: 1.5 },
-          },
-        }),
-        { status: 200 },
-      ),
-  }).decide("x", {
-    picked: {
-      kind: "choice",
-      instructions: "which?",
-      options: [
-        { key: "a", description: null },
-        { key: "b", description: null },
-      ],
-    },
-    rated: { kind: "scale", instructions: "how?", levels: ["low", "mid", "high"] },
-  });
+  const { answers } = normalizeDecide(
+    await vercel({
+      apiKey: "k",
+      fetch: async () =>
+        new Response(
+          JSON.stringify({
+            answers: {
+              picked: { type: "choice", choice: "a", probabilities: {} },
+              rated: { type: "score", score: 1.5 },
+            },
+          }),
+          { status: 200 },
+        ),
+    }).decide("x", {
+      picked: {
+        kind: "choice",
+        instructions: "which?",
+        options: [
+          { key: "a", description: null },
+          { key: "b", description: null },
+        ],
+      },
+      rated: { kind: "scale", instructions: "how?", levels: ["low", "mid", "high"] },
+    }),
+  );
   assert.deepEqual(answers["picked"], { kind: "choice", probabilities: { a: 1, b: 0 }, confidence: 0 });
   assert.deepEqual(answers["rated"], { kind: "scale", probabilities: [0, 0.5, 0.5], confidence: 0 });
 });

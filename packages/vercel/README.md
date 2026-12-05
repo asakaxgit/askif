@@ -124,15 +124,23 @@ Other gateway options pass through, including `zeroDataRetention` and `only`.
 
 ## Usage
 
-There is no usage field on askif's `Backend`. `onUsage` runs when a response object arrives, including when a later answer cannot be parsed:
+Each successful response also sets askif's `usage` on `ask.if` / `ask.switch` / `ask.score` results (`requests`, `inputTokens`, `outputTokens`, `cost`, `model`). Gateway-only fields (`marketCost`, `generationId`, …) stay on the `onUsage` callback:
 
 ```ts
-vercel({
-  apiKey: process.env.AI_GATEWAY_API_KEY,
-  onUsage: ({ model, inputTokens, outputTokens, cost, generationId }) => {
-    console.log(model, inputTokens, outputTokens, cost, generationId);
-  },
-})
+import { createAsk } from "askif";
+import { vercel } from "@askif/vercel";
+
+const ask = createAsk({
+  backend: vercel({
+    apiKey: process.env.AI_GATEWAY_API_KEY,
+    onUsage: ({ model, inputTokens, outputTokens, cost, generationId }) => {
+      console.log(model, inputTokens, outputTokens, cost, generationId);
+    },
+  }),
+});
+
+const result = await ask.if("cat", "is animal");
+console.log(result.usage?.cost);
 ```
 
 `cost` is the gateway string. A numeric cost is converted with `String`. A fallback that runs both stages reports the combined usage.

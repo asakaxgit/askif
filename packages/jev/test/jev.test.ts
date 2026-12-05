@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { TypeSafeClient } from "@typesafe-ai/sdk";
-import { createAsk, isAskError } from "askif";
+import { createAsk, isAskError, normalizeDecide, normalizeDecideMany } from "askif";
 import type { Json } from "askif";
 import { jev } from "../src/index.js";
 import * as fixture from "../../askif/test/fixtures/system-one.js";
@@ -90,13 +90,19 @@ test("matches the shared System One contract (same fixture as @askif/clef)", asy
       );
     },
   });
-  const answers = await jev({ client }).decide(fixture.state, fixture.questions);
+  const decided = normalizeDecide(await jev({ client }).decide(fixture.state, fixture.questions));
 
   const body = bodies[0];
   assert.ok(isRecord(body));
   assert.deepEqual(body["state"], fixture.state);
   assert.deepEqual(body["questions"], fixture.wireQuestions);
-  assert.deepEqual(answers, fixture.expectedAnswers);
+  assert.deepEqual(decided.answers, fixture.expectedAnswers);
+  assert.deepEqual(decided.usage, {
+    requests: 1,
+    model: "jev-1.13.0",
+    inputTokens: 1,
+    outputTokens: 0,
+  });
 });
 
 const noteFor = (item: string): string =>
@@ -205,11 +211,14 @@ test("decideMany packs states, keeps criteria, and stringifies scalar states", a
     },
   ]);
 
-  assert.deepEqual(results, [
-    { id: "odd", answer: { kind: "yesno", probability: 0.99 } },
-    { id: "team", answer: { kind: "choice", probabilities: { returns: 0.7, billing: 0.3 }, confidence: 0.2 } },
-    { id: "severity", answer: { kind: "scale", probabilities: [0.25, 0.75], confidence: 0.4 } },
-  ]);
+  assert.deepEqual(normalizeDecideMany(results), {
+    items: [
+      { id: "odd", answer: { kind: "yesno", probability: 0.99 } },
+      { id: "team", answer: { kind: "choice", probabilities: { returns: 0.7, billing: 0.3 }, confidence: 0.2 } },
+      { id: "severity", answer: { kind: "scale", probabilities: [0.25, 0.75], confidence: 0.4 } },
+    ],
+    usage: { requests: 1, model: "jev-1.13.0", inputTokens: 1, outputTokens: 0 },
+  });
   const body = bodies[0];
   assert.ok(isRecord(body));
   // 1 is text, matching a single-state call. The two identical objects share i1.
@@ -350,7 +359,7 @@ const oldNote = (item: string): string =>
 
 test("a probability outside [0, 1] is BAD_RESPONSE, and a missing choice key stays 0", async () => {
   const bad = jev({ client: rawClient([], { q: { type: "noul", noul: 1.4 } }) });
-  const failed = await bad.decide("x", { q: { kind: "yesno", instructions: "n?" } });
+  const failed = normalizeDecide(await bad.decide("x", { q: { kind: "yesno", instructions: "n?" } })).answers;
   const error = failed["q"];
   assert.ok(error && "error" in error && isAskError(error.error));
   assert.equal(error.error.code, "BAD_RESPONSE");
@@ -359,30 +368,43 @@ test("a probability outside [0, 1] is BAD_RESPONSE, and a missing choice key sta
     (reason: unknown) => isAskError(reason) && reason.code === "BAD_RESPONSE",
   );
 
-  const zero = await jev({ client: rawClient([], { q: { type: "noul", noul: 0 } }) }).decide("x", {
-    q: { kind: "yesno", instructions: "n?" },
-  });
+  const zero = normalizeDecide(
+    await jev({ client: rawClient([], { q: { type: "noul", noul: 0 } }) }).decide("x", {
+      q: { kind: "yesno", instructions: "n?" },
+    }),
+  ).answers;
   assert.deepEqual(zero["q"], { kind: "yesno", probability: 0 });
 
-  const choice = await jev({
-    client: rawClient([], { q: { type: "choice", probabilities: { a: 1 } } }),
-  }).decide("x", {
-    q: {
-      kind: "choice",
-      instructions: "which?",
-      options: [
-        { key: "a", description: null },
-        { key: "b", description: null },
-      ],
-    },
-  });
+  const choice = normalizeDecide(
+    await jev({
+      client: rawClient([], { q: { type: "choice", probabilities: { a: 1 } } }),
+    }).decide("x", {
+      q: {
+        kind: "choice",
+        instructions: "which?",
+        options: [
+          { key: "a", description: null },
+          { key: "b", description: null },
+        ],
+      },
+    }),
+  ).answers;
   assert.deepEqual(choice["q"], { kind: "choice", probabilities: { a: 1, b: 0 } });
 
-  const confident = await jev({
-    client: rawClient([], { q: { type: "choice", probabilities: { a: 0 }, confidence: 2 } }),
-  }).decide("x", {
-    q: { kind: "choice", instructions: "which?", options: [{ key: "a", description: null }, { key: "b", description: null }] },
-  });
+  const confident = normalizeDecide(
+    await jev({
+      client: rawClient([], { q: { type: "choice", probabilities: { a: 0 }, confidence: 2 } }),
+    }).decide("x", {
+      q: {
+        kind: "choice",
+        instructions: "which?",
+        options: [
+          { key: "a", description: null },
+          { key: "b", description: null },
+        ],
+      },
+    }),
+  ).answers;
   const badConfidence = confident["q"];
   assert.ok(badConfidence && "error" in badConfidence && isAskError(badConfidence.error));
   assert.equal(badConfidence.error.code, "BAD_RESPONSE");

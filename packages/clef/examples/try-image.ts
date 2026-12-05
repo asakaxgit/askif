@@ -4,7 +4,7 @@
 //
 // Run with: node --env-file=../../.env.local --import tsx examples/try-image.ts photo.jpg "shows a damaged parcel"
 import { readFileSync } from "node:fs";
-import { image } from "askif";
+import { image, normalizeDecide } from "askif";
 import { clef } from "../src/index.js";
 
 const [file, condition] = process.argv.slice(2);
@@ -14,17 +14,20 @@ if (file === undefined || condition === undefined) {
 }
 
 // The same question `ask.is(state, condition)` sends, so the number matches what `ask.if` would branch on.
-const answers = await clef().decide(
-  { photo: image(readFileSync(file)) },
-  {
-    q: {
-      kind: "yesno",
-      instructions: { condition, question: "Is `condition` true of the state?" },
+const { answers, usage } = normalizeDecide(
+  await clef().decide(
+    { photo: image(readFileSync(file)) },
+    {
+      q: {
+        kind: "yesno",
+        instructions: { condition, question: "Is `condition` true of the state?" },
+      },
     },
-  },
+  ),
 );
 const answer = answers["q"];
 if (answer === undefined || !("kind" in answer) || answer.kind !== "yesno") {
   throw new Error("No yes/no answer came back.");
 }
 console.log(`${file}: P("${condition}") = ${answer.probability.toFixed(3)}`);
+if (usage?.inputTokens !== undefined) console.log(`input tokens: ${usage.inputTokens}`);

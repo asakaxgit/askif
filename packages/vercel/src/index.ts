@@ -1,5 +1,5 @@
 import { clipUntrusted, createAsk, makeAskError } from "askif";
-import type { Backend, BackendLimits, DecisionContext, Json, Question, QuestionResult } from "askif";
+import type { Backend, BackendLimits, DecideResult, DecisionContext, Json, Question } from "askif";
 import { configured, envValue } from "./env.js";
 import { DEFAULT_MAX_IMAGES, prepare } from "./map.js";
 import type { GatewayQuestion, SdkState } from "./map.js";
@@ -162,7 +162,7 @@ const post = async (
   state: Json,
   questions: Readonly<Record<string, Question>>,
   explicit: boolean,
-): Promise<Readonly<Record<string, QuestionResult>>> => {
+): Promise<DecideResult> => {
   const apiKey = apiKeyFor(options.apiKey);
   if (apiKey === undefined) throw makeAskError("BACKEND_UNAVAILABLE", KEY_MESSAGE);
   const prepared = prepare(state, questions, false, 0, HTTP_IMAGES, explicit);
@@ -252,7 +252,7 @@ const decideWithSdk = async (
   state: Json,
   questions: Readonly<Record<string, Question>>,
   explicit: boolean,
-): Promise<Readonly<Record<string, QuestionResult>>> => {
+): Promise<DecideResult> => {
   requireKey(model, options.apiKey);
   const prepared = prepare(state, questions, allowImages, maxImages, SDK_IMAGES, explicit);
   const providerOptions = providerOptionsFor(options.providerOptions, options.fallback);

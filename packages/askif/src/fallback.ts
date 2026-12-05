@@ -2,13 +2,17 @@ import { isAskError, makeAskError } from "./errors.js";
 import type { AskErrorCode } from "./errors.js";
 import type {
   Backend,
+  DecideManyOutput,
+  DecideOutput,
   DecisionContext,
   DecisionItem,
   ItemResult,
   Question,
   QuestionResult,
   State,
+  Usage,
 } from "./types.js";
+import { mergeUsage, normalizeDecide } from "./usage.js";
 
 /**
  * Whether a failed primary call should be sent to the fallback backend.
@@ -75,18 +79,19 @@ const decideInChunks = async (
   state: State,
   questions: Readonly<Record<string, Question>>,
   context: DecisionContext | undefined,
-): Promise<Readonly<Record<string, QuestionResult>>> => {
+): Promise<DecideOutput> => {
   const chunks = chunksOf(questions, questionCap(backend));
   if (chunks.length === 1) {
     const only = chunks[0];
     return only === undefined ? {} : backend.decide(state, Object.fromEntries(only), context);
   }
   const parts = await Promise.all(
-    chunks.map((slice) => backend.decide(state, Object.fromEntries(slice), context)),
+    chunks.map(async (slice) => normalizeDecide(await backend.decide(state, Object.fromEntries(slice), context))),
   );
   const merged: { [id: string]: QuestionResult } = {};
-  for (const part of parts) Object.assign(merged, part);
-  return merged;
+  for (const part of parts) Object.assign(merged, part.answers);
+  const usage = mergeUsage(...parts.map((part) => part.usage));
+  return usage === undefined ? merged : { answers: merged, usage };
 };
 
 const isFailure = (result: QuestionResult): result is { readonly error: unknown } => !("kind" in result);
@@ -171,7 +176,7 @@ export const fallback = (primary: Backend, secondary: Backend, options: Fallback
   const runSecondaryMany = async (
     items: readonly DecisionItem[],
     context: DecisionContext | undefined,
-  ): Promise<readonly ItemResult[]> => {
+  ): Promise<DecideManyOutput> => {
     const decideMany = secondary.decideMany;
     const distinct = new Set(items.map((item) => JSON.stringify(item.state))).size;
     if (
@@ -183,26 +188,30 @@ export const fallback = (primary: Backend, secondary: Backend, options: Fallback
       return decideMany(items, context);
     }
     const byId = new Map<string, ItemResult>();
+    const usages: Usage[] = [];
     await Promise.all(
       groupsOf(items).map(async (group) => {
         const questions = Object.fromEntries(group.items.map((item) => [item.id, item.question]));
-        const answers = await decideInChunks(secondary, group.state, questions, context);
+        const { answers, usage } = normalizeDecide(await decideInChunks(secondary, group.state, questions, context));
+        if (usage !== undefined) usages.push(usage);
         for (const item of group.items) byId.set(item.id, toItem(item.id, answers[item.id], secondary));
       }),
     );
-    return items.map(
+    const results = items.map(
       (item) =>
         byId.get(item.id) ?? {
           id: item.id,
           error: makeAskError("BAD_RESPONSE", `The ${secondary.name} backend returned no answer.`),
         },
     );
+    const usage = mergeUsage(...usages);
+    return usage === undefined ? results : { items: results, usage };
   };
 
   const decideMany = async (
     items: readonly DecisionItem[],
     context?: DecisionContext,
-  ): Promise<readonly ItemResult[]> => {
+  ): Promise<DecideManyOutput> => {
     const primaryMany = primary.decideMany;
     if (primaryMany === undefined) return runSecondaryMany(items, context);
     try {
