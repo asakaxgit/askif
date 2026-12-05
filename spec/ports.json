@@ -1,0 +1,12 @@
+{
+  "reference": {
+    "language": "typescript",
+    "paths": ["packages/askif/src"]
+  },
+  "ports": {
+    "kotlin": {
+      "paths": ["kotlin/askif/src/main", "kotlin/conformance/src/main"],
+      "synced": "964f56ab8b0eb0f17c4c97b094a429bbad423db8"
+    }
+  }
+}

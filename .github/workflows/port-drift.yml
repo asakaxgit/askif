@@ -1,0 +1,145 @@
+# Keeps one "Port drift: <language>" issue per port in spec/ports.json. The issue lists reference
+# commits made after the port's `synced` commit and the criteria the port does not run yet
+# (spec/runner/src/drift.ts). With the ANTHROPIC_API_KEY secret set, Claude reads each unported
+# commit and the port's sources and adds a TODO list of the port changes it needs. Without the
+# secret the issue still gets the plain list.
+#
+# The issue is only rewritten when the list changes (the fingerprint in its first line), so the
+# weekly run and unrelated pushes do not call Claude again. There is no pull_request trigger, so a
+# fork never receives the secret.
+name: Port drift
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "packages/askif/src/**"
+      - "kotlin/**"
+      - "spec/**"
+      - ".github/workflows/port-drift.yml"
+  schedule:
+    # Mondays 00:41 UTC. Off the hour so it misses the cron herd.
+    - cron: "41 0 * * 1"
+  workflow_dispatch:
+    inputs:
+      force:
+        description: Rewrite the issues and re-run the agent even when nothing changed
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: port-drift
+  cancel-in-progress: false
+
+jobs:
+  drift:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      OUT: ${{ runner.temp }}/drift
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Report drift
+        run: node --import tsx spec/runner/src/drift.ts --out="$OUT"
+      - run: gh label create port-drift --color FBCA04 --description "A language port lags the reference implementation" --force
+      - name: Find changed ports
+        id: changed
+        env:
+          FORCE: ${{ inputs.force || false }}
+        run: |
+          changed=""
+          for report in "$OUT"/*.json; do
+            language=$(jq -r .language "$report")
+            title=$(jq -r .title "$report")
+            fingerprint=$(jq -r .fingerprint "$report")
+            number=$(gh issue list --label port-drift --state open --limit 100 --json number,title \
+              --jq "map(select(.title == \"$title\")) | first | .number // empty")
+            echo "$number" > "$OUT/$language.issue"
+            first=""
+            if [ -n "$number" ]; then
+              first=$(gh issue view "$number" --json body --jq '.body | split("\n") | first')
+            fi
+            if [ "$FORCE" != "true" ] && [[ "$first" == *"fingerprint:$fingerprint "* ]]; then
+              echo "$language: unchanged ($fingerprint), issue #$number"
+              continue
+            fi
+            changed="$changed $language"
+          done
+          echo "languages=${changed# }" >> "$GITHUB_OUTPUT"
+      - name: Triage with Claude
+        if: steps.changed.outputs.languages != ''
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          MODEL: ${{ vars.PORT_DRIFT_MODEL || 'claude-sonnet-5-5' }}
+          LANGUAGES: ${{ steps.changed.outputs.languages }}
+        run: |
+          if [ -z "$ANTHROPIC_API_KEY" ]; then
+            echo "::notice::ANTHROPIC_API_KEY is not set; the issues get the plain list without triage."
+            exit 0
+          fi
+          npm install --global @anthropic-ai/claude-code
+          for language in $LANGUAGES; do
+            report="$OUT/$language.json"
+            if [ "$(jq -r '.commits | length' "$report")" = "0" ]; then
+              continue
+            fi
+            synced=$(jq -r .synced "$report")
+            reference=$(jq -r '.referencePaths | join(" ")' "$report")
+            port=$(jq -r '.portPaths | join(" ")' "$report")
+            commits=$(jq -r '.commits[] | "- \(.sha) \(.subject)"' "$report")
+            triage="$OUT/$language.triage.md"
+            prompt="You are triaging drift between the TypeScript reference implementation of askif ($reference) and its $language port ($port) in this repository.
+          The port was last synced with commit $synced. These reference commits came after it:
+          $commits
+
+          For each commit, read its diff with \`git show <sha> -- $reference\` and the matching code in the port, and decide whether the port needs a change.
+          Behaviour that spec/CRITERIA.md tags \`deferred\` and spec/TODO.md defers for this port is already tracked; only call it out when the commit changes something the port already implements.
+          Do not edit files. Your final reply becomes part of a GitHub issue, so it must be only GitHub-flavoured Markdown with no preamble:
+          - a checklist, one '- [ ] ' item per port change needed, naming the port file or symbol to change and ending with the short sha in backticks, or the line 'No port change needed for any commit.' when there is none;
+          - then a line 'No port change needed:' followed by the short shas that need nothing, each with a few words on why."
+            if ! claude -p "$prompt" --model "$MODEL" --max-turns 60 --output-format text \
+              --allowedTools "Read" "Grep" "Glob" "Bash(git show:*)" "Bash(git log:*)" "Bash(git diff:*)" \
+              > "$triage"; then
+              echo "::warning::Claude triage failed for $language; the issue gets the plain list."
+              rm -f "$triage"
+            fi
+          done
+      - name: Update issues
+        if: steps.changed.outputs.languages != ''
+        env:
+          LANGUAGES: ${{ steps.changed.outputs.languages }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          for language in $LANGUAGES; do
+            report="$OUT/$language.json"
+            body="$OUT/$language.body.md"
+            number=$(cat "$OUT/$language.issue")
+            title=$(jq -r .title "$report")
+            cp "$OUT/$language.md" "$body"
+            if [ -s "$OUT/$language.triage.md" ]; then
+              printf '\n## Agent triage\n\nClaude read the unported commits against the port ([run](%s)). Check it before acting on it.\n\n' "$RUN_URL" >> "$body"
+              cat "$OUT/$language.triage.md" >> "$body"
+            fi
+            if [ "$(jq -r .clean "$report")" = "true" ]; then
+              if [ -n "$number" ]; then
+                gh issue close "$number" --comment "The $language port has no drift left ([run]($RUN_URL))."
+              fi
+            elif [ -n "$number" ]; then
+              gh issue edit "$number" --body-file "$body"
+              gh issue comment "$number" --body "The drift list changed ([run]($RUN_URL))."
+            else
+              gh issue create --title "$title" --label port-drift --body-file "$body"
+            fi
+          done

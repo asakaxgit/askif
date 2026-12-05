@@ -23,3 +23,7 @@ A switch arm is `option`, because `case` is not a Java method name. The else bra
 ## Not in 0.1
 
 Images, `maxImages` packing, implicit microtask batching, async handlers, and prompt-injection protection stay on TypeScript. The error codes `UNSUPPORTED_INPUT` and `BACKEND_UNAVAILABLE` exist and are not thrown. Batch keys are the kotlinx JSON encoding of the raw state, not the canonical key tracked in [`spec/TODO.md`](../spec/TODO.md).
+
+## Drift from TypeScript
+
+[`spec/ports.json`](../spec/ports.json) records the TypeScript commit this port was last synced with (`ports.kotlin.synced`). The [Port drift](../.github/workflows/port-drift.yml) workflow keeps an open `Port drift: kotlin` issue that lists later commits to `packages/askif/src` and the criteria Kotlin does not run yet. When the `ANTHROPIC_API_KEY` secret is set, Claude reads each commit against the Kotlin sources and adds a TODO list to the issue. After porting a commit, or confirming that it needs no port change, move `synced` to that commit. To see the list locally, run `node --import tsx spec/runner/src/drift.ts`.
