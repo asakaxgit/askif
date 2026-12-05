@@ -19,9 +19,42 @@ test("normalizeDecide treats question id answers as a map entry", () => {
   assert.deepEqual(normalizeDecide(answers), { answers });
 });
 
+/** Runtime hole a typed backend would not emit; mirrors a malformed provider entry. */
+const withHole = <T extends Record<string, unknown>>(map: T, key: string): T => {
+  Reflect.set(map, key, undefined);
+  return map;
+};
+
+test("normalizeDecide keeps a partial plain map for accept to fail one question", () => {
+  const answers = withHole({ q0: { kind: "yesno" as const, probability: 0.9 } }, "q1");
+  assert.deepEqual(normalizeDecide(answers), { answers });
+});
+
+test("normalizeDecide keeps a partial enriched map for accept to fail one question", () => {
+  const answers = withHole({ q0: { kind: "yesno" as const, probability: 0.9 } }, "q1");
+  const usage: Usage = { requests: 1, inputTokens: 3 };
+  assert.deepEqual(normalizeDecide({ answers, usage }), { answers, usage });
+});
+
+test("normalizeDecide ignores unknown keys on usage instead of dropping it", () => {
+  const answers = { q0: { kind: "yesno" as const, probability: 0.5 } };
+  const usage = { requests: 1, inputTokens: 9 };
+  Reflect.set(usage, "latencyMs", 42);
+  assert.deepEqual(normalizeDecide({ answers, usage }), {
+    answers,
+    usage: { requests: 1, inputTokens: 9, latencyMs: 42 },
+  });
+});
+
 test("normalizeDecideMany keeps a plain item list", () => {
   const items = [{ id: "a", answer: { kind: "yesno" as const, probability: 1 } }];
   assert.deepEqual(normalizeDecideMany(items), { items });
+});
+
+test("normalizeDecideMany keeps a partial items list", () => {
+  const items = [{ id: "a", answer: { kind: "yesno" as const, probability: 1 } }];
+  Reflect.set(items, 1, { id: "b", answer: undefined });
+  assert.deepEqual(normalizeDecideMany({ items }), { items });
 });
 
 test("mergeUsage sums tokens and cost, and drops model when they differ", () => {

@@ -17,58 +17,82 @@ const isRecord = (value: unknown): value is Readonly<Record<string, unknown>> =>
 const looksLikeQuestionResult = (value: unknown): boolean =>
   isRecord(value) && ("kind" in value || "error" in value);
 
-const isQuestionResultMap = (value: unknown): value is Readonly<Record<string, QuestionResult>> =>
-  isRecord(value) && Object.values(value).every((entry) => looksLikeQuestionResult(entry));
+const isAnswerMap = (value: unknown): value is Readonly<Record<string, QuestionResult>> => isRecord(value);
 
-const isItemResultList = (value: unknown): value is readonly ItemResult[] =>
-  Array.isArray(value) &&
-  value.every(
-    (item) => isRecord(item) && typeof item["id"] === "string" && ("answer" in item || "error" in item),
-  );
+const isItemList = (value: unknown): value is readonly ItemResult[] => Array.isArray(value);
+
+/**
+ * Enriched decide shape: `{ answers, usage? }` and nothing else.
+ * A question id of `"answers"` whose value is a QuestionResult stays a plain map entry.
+ */
+const isEnrichedDecide = (
+  output: unknown,
+): output is { readonly answers: Readonly<Record<string, QuestionResult>>; readonly usage?: unknown } => {
+  if (!isRecord(output) || !isAnswerMap(output["answers"]) || looksLikeQuestionResult(output["answers"])) {
+    return false;
+  }
+  return Object.keys(output).every((key) => key === "answers" || key === "usage");
+};
+
+/**
+ * Enriched decideMany shape: `{ items, usage? }` and nothing else.
+ * Entry validity is left to the caller / `accept`.
+ */
+const isEnrichedDecideMany = (
+  output: unknown,
+): output is { readonly items: readonly ItemResult[]; readonly usage?: unknown } => {
+  if (!isRecord(output) || !isItemList(output["items"])) return false;
+  return Object.keys(output).every((key) => key === "items" || key === "usage");
+};
 
 /**
  * Accepts the historical answer map or `{ answers, usage? }`.
- * A question id of `"answers"` whose value is a QuestionResult stays a map entry.
+ * Does not validate each entry: a missing or malformed value stays in the map so
+ * askif can fail that question alone. A question id of `"answers"` whose value is a
+ * QuestionResult stays a map entry.
  */
 export const normalizeDecide = (output: DecideOutput): DecideResult => {
-  if (isRecord(output) && isQuestionResultMap(output["answers"])) {
-    const usage = output["usage"];
+  if (isEnrichedDecide(output)) {
+    const usage = output.usage;
     return {
-      answers: output["answers"],
+      answers: output.answers,
       ...(isUsage(usage) ? { usage } : {}),
     };
   }
-  if (isQuestionResultMap(output)) return { answers: output };
+  if (isAnswerMap(output)) return { answers: output };
   return { answers: {} };
 };
 
 export const normalizeDecideMany = (output: DecideManyOutput): DecideManyResult => {
   if (Array.isArray(output)) return { items: output };
-  if (isRecord(output) && isItemResultList(output["items"])) {
-    const usage = output["usage"];
+  if (isEnrichedDecideMany(output)) {
+    const usage = output.usage;
     return {
-      items: output["items"],
+      items: output.items,
       ...(isUsage(usage) ? { usage } : {}),
     };
   }
   return { items: [] };
 };
 
+/**
+ * True when `value` has at least one known usage field with a valid type.
+ * Extra keys are ignored so a provider can add fields without dropping usage.
+ */
 export const isUsage = (value: unknown): value is Usage => {
   if (!isRecord(value)) return false;
-  const keys = Object.keys(value);
-  if (keys.length === 0) return false;
-  return keys.every((key) => {
+  let found = false;
+  for (const key of ["model", "cost", "requests", "inputTokens", "outputTokens"] as const) {
+    if (!(key in value)) continue;
+    const field = value[key];
     if (key === "model" || key === "cost") {
-      const field = value[key];
-      return field === undefined || typeof field === "string";
+      if (field !== undefined && typeof field !== "string") return false;
+    } else if (field !== undefined && !(typeof field === "number" && Number.isFinite(field))) {
+      return false;
     }
-    if (key === "requests" || key === "inputTokens" || key === "outputTokens") {
-      const field = value[key];
-      return field === undefined || (typeof field === "number" && Number.isFinite(field));
-    }
-    return false;
-  });
+    if (field !== undefined) found = true;
+  }
+  return found;
 };
 
 const addOptional = (a: number | undefined, b: number | undefined): number | undefined => {

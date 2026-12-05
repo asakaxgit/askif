@@ -189,6 +189,8 @@ Handlers receive the same result, so a handler can look at the runner-up or the 
 
 `ask.if` results are a union on `branch` (`"then"`, `"elseif"`, `"else"`, `"unsure"`), and each handler receives the result for its own branch. Every result carries `probabilities` (one per condition, in order) and `unsureIndexes` (every condition judged unsure). All but `else` also have `condition`, `probability`, and `index` (0 for the `if`, 1.. for each `.elseif()`).
 
+Resolved `ask.if` / `ask.switch` / `ask.score` results also carry optional `usage` when the backend reported tokens or cost for that call: `{ model?, cost?, requests?, inputTokens?, outputTokens? }`. Several conditions that share one `decide` share one usage object; askif does not multiply those tokens when it builds the result. Merging across separate calls sums numbers and cost strings, and drops `model` when the models differ.
+
 ## Chain in one expression
 
 A question is sent on the next microtask, once the chain is complete. Every `.case()`, `.level()`, `.elseif()`, `.else()`, and `.unsure()` must be part of the same expression. Adding one later throws a `CHAIN_STARTED` error.
@@ -341,6 +343,8 @@ const viaOpenRouter = createAsk({
 For measured tokens and latency across the backends, see [`bench/`](./bench).
 
 See the `Backend` type (from `askif`) to connect another model entirely — `@askif/jev` is just one implementation of it. [`@askif/openai`](./packages/openai) is another, for OpenAI and OpenAI-compatible APIs, [`@askif/clef`](./packages/clef) is a third, for Cloudflare Workers AI's Clef (same System One format as Jev, so questions are batched into one request), [`@askif/vercel`](./packages/vercel) is a fourth, for Vercel AI Gateway's Decision API (`POST /v1/evaluate`, or AI SDK `experimental_decide` via `vercelDecide()`), [`@askif/vertex`](./packages/vertex) keeps Jev and falls back to Gemini on Vertex AI, and [`@askif/anthropic`](./packages/anthropic) calls Claude through Anthropic's Messages API.
+
+`decide` may return a plain answer map or `{ answers, usage? }`. `decideMany` may return an item list or `{ items, usage? }`. `normalizeDecide` / `normalizeDecideMany` pick the enriched shape only when the object has an `answers` / `items` key plus an optional `usage` key and nothing else. They do not validate each entry: a missing or malformed answer stays in the map so askif can reject that question alone. A question id of `"answers"` whose value looks like a QuestionResult stays a plain map entry. Unknown keys on `usage` are ignored for recognition; the object is still attached when at least one known field is valid. `@askif/vercel`, `@askif/openai`, `@askif/clef`, and `@askif/jev` already report usage when the provider returns it.
 
 ### Jev, with Vertex as a fallback
 
