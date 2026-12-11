@@ -40,8 +40,9 @@ jobs:
     runs-on: ubuntu-latest
     env:
       GH_TOKEN: ${{ github.token }}
-      OUT: ${{ runner.temp }}/drift
     steps:
+      # The runner context is not available in job-level env, so OUT is set here.
+      - run: echo "OUT=$RUNNER_TEMP/drift" >> "$GITHUB_ENV"
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
