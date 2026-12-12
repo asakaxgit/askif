@@ -1,6 +1,6 @@
 {
   "name": "@askif/anthropic",
-  "version": "0.0.0",
+  "version": "0.1.0",
   "description": "The Anthropic (Claude) backend for askif, with a ready-to-use `ask`.",
   "keywords": [
     "askif",
@@ -44,7 +44,7 @@
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.14.0",
-    "askif": "^0.2.0"
+    "askif": "^0.3.0"
   },
   "devDependencies": {
     "@types/node": "^26.6.3",
